@@ -1,432 +1,1590 @@
-# -*- coding: utf-8 -*-
-"""
-Análisis Estadístico Aplicado
-Análisis de los factores asociados al rendimiento académico de estudiantes universitarios mediante Python.
-Plataforma académica desarrollada con Python y Streamlit.
-"""
 
-from io import BytesIO
+# ============================================================
+# DATACLEAN - SISTEMA DE DIAGNÓSTICO, LIMPIEZA Y ANÁLISIS
+# Versión 2.0
+# Aplicación: Streamlit Community Cloud
+# ============================================================
+
+import streamlit as st
+import pandas as pd
+import numpy as np
+import io
+import os
+import re
+import warnings
 
 import matplotlib.pyplot as plt
-import numpy as np
-import pandas as pd
 import seaborn as sns
-import streamlit as st
 
-# ------------------------------------------------------------
-# CONFIGURACIÓN GENERAL
-# ------------------------------------------------------------
+from sklearn.model_selection import (
+    train_test_split,
+    KFold,
+    cross_validate
+)
+from sklearn.compose import ColumnTransformer
+from sklearn.pipeline import Pipeline
+from sklearn.preprocessing import StandardScaler, OneHotEncoder
+from sklearn.impute import SimpleImputer
+
+from sklearn.linear_model import LinearRegression, Ridge, Lasso
+from sklearn.ensemble import (
+    RandomForestRegressor,
+    ExtraTreesRegressor,
+    GradientBoostingRegressor,
+    HistGradientBoostingRegressor
+)
+
+from sklearn.metrics import (
+    mean_absolute_error,
+    mean_squared_error,
+    r2_score
+)
+
+from sklearn.inspection import permutation_importance
+
+warnings.filterwarnings("ignore")
+
+
+# ============================================================
+# 1. CONFIGURACIÓN GENERAL
+# ============================================================
+
 st.set_page_config(
-    page_title="Análisis Estadístico Aplicado",
+    page_title="DataClean | Análisis de datos",
     page_icon="",
-    layout="wide"
+    layout="wide",
+    initial_sidebar_state="expanded"
 )
 
-sns.set_theme(style="whitegrid")
-pd.set_option("display.max_columns", None)
+st.markdown("""
+<style>
+    .main-title {
+        font-size: 34px;
+        font-weight: 700;
+        color: #17365D;
+    }
 
-st.title("ANÁLISIS ESTADÍSTICO APLICADO")
-st.subheader(
-    "Análisis de los factores asociados al rendimiento académico "
-    "de estudiantes universitarios mediante Python"
-)
-st.write(
-    "Plataforma académica de análisis estadístico desarrollada con Python y Streamlit."
-)
-st.markdown("### Desarrollado por")
-st.markdown(
-    "- José Luis Estrada Pantía\n"
-    "- Frida Esmeralda Fuentes Bernedo\n"
-    "- Wildor Merardo Díaz Bazán"
-)
-st.caption("Proyecto académico | Diciembre de 2026")
-st.markdown("---")
-st.write(
-    "Cargue una base Excel o CSV para evaluar su calidad, "
-    "identificar valores faltantes y posibles valores atípicos, "
-    "y generar una versión procesada."
-)
+    .subtitle {
+        font-size: 16px;
+        color: #555555;
+    }
 
-# ------------------------------------------------------------
-# FUNCIONES
-# ------------------------------------------------------------
-def leer_archivo(archivo):
-    """Lee archivos CSV o Excel cargados mediante Streamlit."""
-    nombre = archivo.name.lower()
+    .section-title {
+        color: #17365D;
+        font-size: 24px;
+        font-weight: 650;
+    }
 
-    if nombre.endswith(".csv"):
+    div.stButton > button {
+        width: 100%;
+        border-radius: 7px;
+        font-weight: 600;
+    }
+
+    .stMetric {
+        background-color: #F3F6FA;
+        padding: 12px;
+        border-radius: 8px;
+    }
+</style>
+""", unsafe_allow_html=True)
+
+
+# ============================================================
+# 2. ESTADOS DE LA APLICACIÓN
+# ============================================================
+
+defaults = {
+    "pagina": "Inicio",
+    "df_original": None,
+    "df_limpio": None,
+    "limpieza_confirmada": False,
+    "fuente": "Original",
+    "df_analisis": None,
+    "analisis_ejecutado": False,
+    "resultados_modelos": None,
+    "mejor_modelo": None,
+    "modelo_entrenado": None,
+    "columnas_modelo": None,
+    "objetivo_modelo": None,
+    "informe_latex": None,
+    "nombre_archivo": None
+}
+
+for key, value in defaults.items():
+    if key not in st.session_state:
+        st.session_state[key] = value
+
+
+# ============================================================
+# 3. FUNCIONES AUXILIARES
+# ============================================================
+
+def cargar_archivo(archivo):
+
+    extension = archivo.name.split(".")[-1].lower()
+
+    if extension == "csv":
         try:
             return pd.read_csv(archivo)
         except UnicodeDecodeError:
             archivo.seek(0)
             return pd.read_csv(archivo, encoding="latin-1")
 
-    if nombre.endswith((".xlsx", ".xls")):
+    elif extension in ["xlsx", "xls"]:
         return pd.read_excel(archivo)
 
-    raise ValueError("Formato no compatible. Utilice CSV, XLSX o XLS.")
+    else:
+        raise ValueError("Formato no compatible.")
 
 
-def detectar_atipicos(datos, variables):
-    """Calcula límites IQR y cantidad de posibles atípicos."""
-    limites = {}
+def detectar_atipicos(df):
+
     resultados = []
 
-    for variable in variables:
-        serie = pd.to_numeric(datos[variable], errors="coerce").dropna()
+    columnas = df.select_dtypes(include=np.number).columns
 
-        if serie.empty:
-            limites[variable] = (np.nan, np.nan)
-            resultados.append({
-                "Variable": variable,
-                "Límite inferior": np.nan,
-                "Límite superior": np.nan,
-                "Cantidad de posibles atípicos": 0
-            })
+    for columna in columnas:
+
+        datos = df[columna].dropna()
+
+        if len(datos) < 4:
             continue
 
-        q1 = serie.quantile(0.25)
-        q3 = serie.quantile(0.75)
+        q1 = datos.quantile(0.25)
+        q3 = datos.quantile(0.75)
         iqr = q3 - q1
-        inferior = q1 - 1.5 * iqr
-        superior = q3 + 1.5 * iqr
 
-        limites[variable] = (inferior, superior)
-        mascara = (datos[variable] < inferior) | (datos[variable] > superior)
+        limite_inferior = q1 - 1.5 * iqr
+        limite_superior = q3 + 1.5 * iqr
+
+        cantidad = (
+            (datos < limite_inferior) |
+            (datos > limite_superior)
+        ).sum()
 
         resultados.append({
-            "Variable": variable,
-            "Límite inferior": inferior,
-            "Límite superior": superior,
-            "Cantidad de posibles atípicos": int(mascara.sum())
+            "Variable": columna,
+            "Atípicos": int(cantidad),
+            "Límite inferior": round(limite_inferior, 3),
+            "Límite superior": round(limite_superior, 3)
         })
 
-    return limites, pd.DataFrame(resultados)
+    return pd.DataFrame(resultados)
 
 
-def construir_excel(datos):
-    """Devuelve el contenido de un Excel en memoria."""
-    salida = BytesIO()
-    with pd.ExcelWriter(salida, engine="openpyxl") as writer:
-        datos.to_excel(writer, index=False, sheet_name="Base limpia")
-    salida.seek(0)
-    return salida.getvalue()
+def aplicar_limpieza(df, tratar_atipicos=True):
+
+    df_clean = df.copy()
+
+    # Eliminar duplicados
+    df_clean = df_clean.drop_duplicates()
+
+    # Imputación de datos faltantes
+    for columna in df_clean.columns:
+
+        if df_clean[columna].isna().sum() == 0:
+            continue
+
+        if pd.api.types.is_numeric_dtype(df_clean[columna]):
+
+            mediana = df_clean[columna].median()
+
+            if pd.notna(mediana):
+                df_clean[columna] = df_clean[columna].fillna(mediana)
+
+        else:
+
+            moda = df_clean[columna].mode(dropna=True)
+
+            if len(moda) > 0:
+                df_clean[columna] = df_clean[columna].fillna(moda.iloc[0])
+
+            else:
+                df_clean[columna] = df_clean[columna].fillna(
+                    "Sin información"
+                )
+
+    # Tratamiento de valores atípicos mediante límites IQR
+    if tratar_atipicos:
+
+        columnas = df_clean.select_dtypes(
+            include=np.number
+        ).columns
+
+        for columna in columnas:
+
+            datos = df_clean[columna].dropna()
+
+            if len(datos) < 4:
+                continue
+
+            q1 = datos.quantile(0.25)
+            q3 = datos.quantile(0.75)
+            iqr = q3 - q1
+
+            if iqr == 0:
+                continue
+
+            limite_inferior = q1 - 1.5 * iqr
+            limite_superior = q3 + 1.5 * iqr
+
+            df_clean[columna] = df_clean[columna].clip(
+                lower=limite_inferior,
+                upper=limite_superior
+            )
+
+    return df_clean
 
 
-# ------------------------------------------------------------
-# CARGA DEL ARCHIVO
-# ------------------------------------------------------------
-archivo = st.file_uploader(
-    "Seleccione su base de datos",
-    type=["xlsx", "xls", "csv"],
-    help="Puede cargar archivos Excel o CSV."
-)
+def obtener_fuente():
 
-if archivo is None:
-    st.info("Para comenzar, cargue un archivo Excel o CSV.")
-    st.stop()
+    if st.session_state.fuente == "Original":
+        return st.session_state.df_original
 
-try:
-    df = leer_archivo(archivo)
-except Exception as error:
-    st.error(f"No fue posible leer el archivo: {error}")
-    st.stop()
+    return st.session_state.df_limpio
 
-if df.empty:
-    st.error("El archivo no contiene registros.")
-    st.stop()
 
-st.success(f"Archivo cargado correctamente: {archivo.name}")
+def bytes_excel(df):
 
-# Usar una clave asociada al archivo para evitar conservar resultados
-# de una carga anterior.
-clave_archivo = f"{archivo.name}_{archivo.size}"
-if st.session_state.get("clave_archivo") != clave_archivo:
-    st.session_state["clave_archivo"] = clave_archivo
-    st.session_state.pop("df_limpio", None)
+    buffer = io.BytesIO()
 
-# ------------------------------------------------------------
-# VISTA PRELIMINAR Y CONFIGURACIÓN
-# ------------------------------------------------------------
-st.subheader("1. Vista preliminar")
-col_a, col_b = st.columns(2)
-col_a.metric("Observaciones", f"{df.shape[0]:,}")
-col_b.metric("Variables", f"{df.shape[1]:,}")
-st.dataframe(df.head(10), use_container_width=True)
+    with pd.ExcelWriter(buffer, engine="openpyxl") as writer:
+        df.to_excel(writer, index=False, sheet_name="Datos")
 
-st.subheader("2. Configuración de variables")
-columnas_id = st.multiselect(
-    "Seleccione las columnas identificadoras que deben excluirse "
-    "del análisis de valores atípicos:",
-    options=list(df.columns),
-    default=[
-        c for c in df.columns
-        if str(c).strip().lower() in
-        {"id", "dni", "codigo", "código", "nro", "número"}
+    return buffer.getvalue()
+
+
+def bytes_csv(df):
+
+    return df.to_csv(index=False).encode("utf-8-sig")
+
+
+def escapar_latex(texto):
+
+    texto = str(texto)
+
+    reemplazos = {
+        "\\": r"\textbackslash{}",
+        "&": r"\&",
+        "%": r"\%",
+        "$": r"\$",
+        "#": r"\#",
+        "_": r"\_",
+        "{": r"\{",
+        "}": r"\}",
+        "~": r"\textasciitilde{}",
+        "^": r"\textasciicircum{}"
+    }
+
+    for original, reemplazo in reemplazos.items():
+        texto = texto.replace(original, reemplazo)
+
+    return texto
+
+
+def tabla_latex(df):
+
+    if df is None or df.empty:
+        return "No hay resultados disponibles."
+
+    copia = df.copy()
+
+    copia.columns = [
+        escapar_latex(c) for c in copia.columns
     ]
+
+    for columna in copia.columns:
+        copia[columna] = copia[columna].apply(
+            lambda x: escapar_latex(x)
+        )
+
+    return copia.to_latex(
+        index=False,
+        escape=False,
+        longtable=True
+    )
+
+
+# ============================================================
+# 4. GENERACIÓN DEL INFORME LATEX
+# ============================================================
+
+def generar_informe(df, fuente, resultados=None):
+
+    filas, columnas = df.shape
+
+    faltantes = int(df.isna().sum().sum())
+    duplicados = int(df.duplicated().sum())
+
+    descriptivos = df.describe(
+        include="all"
+    ).round(3)
+
+    fecha = pd.Timestamp.now().strftime("%d/%m/%Y")
+
+    latex = r"""
+\documentclass[12pt,a4paper]{article}
+
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage[spanish]{babel}
+\usepackage{geometry}
+\usepackage{booktabs}
+\usepackage{longtable}
+\usepackage{float}
+\usepackage{graphicx}
+\usepackage{xcolor}
+\usepackage{array}
+\usepackage{setspace}
+\usepackage{hyperref}
+
+\geometry{margin=2.5cm}
+\onehalfspacing
+
+\definecolor{azul}{RGB}{23,54,93}
+
+\hypersetup{
+    colorlinks=true,
+    linkcolor=azul,
+    urlcolor=azul
+}
+
+\begin{document}
+
+\begin{titlepage}
+\centering
+
+\vspace*{2cm}
+
+{\Huge\bfseries\color{azul} DATACLEAN\par}
+
+\vspace{0.5cm}
+
+{\Large Informe técnico de análisis de datos\par}
+
+\vspace{2cm}
+
+{\large Diagnóstico, limpieza, exploración y modelamiento predictivo\par}
+
+\vfill
+
+{\large Fecha de elaboración: """ + escapar_latex(fecha) + r"""\par}
+
+\vspace{0.5cm}
+
+{\large Fuente analizada: """ + escapar_latex(fuente) + r"""\par}
+
+\vspace{1cm}
+
+\end{titlepage}
+
+\tableofcontents
+\newpage
+
+\section{Introducción}
+
+El presente informe documenta el proceso de diagnóstico,
+preparación, exploración y análisis de una base de datos
+mediante la aplicación DataClean.
+
+\section{Descripción de la base de datos}
+
+\begin{itemize}
+    \item Número de observaciones: """ + str(filas) + r"""
+    \item Número de variables: """ + str(columnas) + r"""
+    \item Valores faltantes: """ + str(faltantes) + r"""
+    \item Registros duplicados: """ + str(duplicados) + r"""
+    \item Fuente seleccionada: """ + escapar_latex(fuente) + r"""
+\end{itemize}
+
+\section{Estadística descriptiva}
+
+""" + tabla_latex(descriptivos.reset_index()) + r"""
+
+\section{Resultados del modelamiento predictivo}
+
+"""
+
+    if resultados is not None and not resultados.empty:
+
+        latex += tabla_latex(resultados)
+
+    else:
+
+        latex += (
+            "No se ejecutaron modelos predictivos "
+            "en el análisis seleccionado."
+        )
+
+    latex += r"""
+
+\section{Consideraciones metodológicas}
+
+Los resultados dependen de la calidad de los datos,
+la selección de variables y los procedimientos estadísticos
+aplicados.
+
+Las predicciones representan estimaciones estadísticas
+y no constituyen resultados garantizados. Asimismo,
+la importancia predictiva de una variable no demuestra
+una relación causal.
+
+\section{Conclusiones}
+
+El análisis permite identificar las características
+generales de la base de datos y documentar los
+procedimientos de preparación y modelamiento realizados.
+
+\end{document}
+"""
+
+    return latex
+
+
+# ============================================================
+# 5. MODELOS DE REGRESIÓN
+# ============================================================
+
+def construir_modelos():
+
+    return {
+        "Regresión lineal múltiple": LinearRegression(),
+
+        "Ridge": Ridge(alpha=1.0),
+
+        "Lasso": Lasso(alpha=0.01, max_iter=10000),
+
+        "Random Forest": RandomForestRegressor(
+            n_estimators=200,
+            random_state=42,
+            n_jobs=-1
+        ),
+
+        "Extra Trees": ExtraTreesRegressor(
+            n_estimators=200,
+            random_state=42,
+            n_jobs=-1
+        ),
+
+        "Gradient Boosting": GradientBoostingRegressor(
+            n_estimators=100,
+            random_state=42
+        ),
+
+        "HistGradient Boosting": HistGradientBoostingRegressor(
+            max_iter=100,
+            random_state=42
+        )
+    }
+
+
+def entrenar_modelos(df, objetivo, predictores):
+
+    datos = df[predictores + [objetivo]].copy()
+
+    datos[objetivo] = pd.to_numeric(
+        datos[objetivo],
+        errors="coerce"
+    )
+
+    datos = datos.dropna(subset=[objetivo])
+
+    X = datos[predictores]
+    y = datos[objetivo]
+
+    if len(datos) < 10:
+        raise ValueError(
+            "Se requieren al menos 10 observaciones válidas."
+        )
+
+    if y.nunique() < 2:
+        raise ValueError(
+            "La variable objetivo debe tener al menos dos valores distintos."
+        )
+
+    numericas = X.select_dtypes(
+        include=np.number
+    ).columns.tolist()
+
+    categoricas = [
+        c for c in X.columns if c not in numericas
+    ]
+
+    transformadores = []
+
+    if numericas:
+
+        pipeline_num = Pipeline([
+            ("imputacion", SimpleImputer(strategy="median")),
+            ("escalado", StandardScaler())
+        ])
+
+        transformadores.append(
+            ("numericas", pipeline_num, numericas)
+        )
+
+    if categoricas:
+
+        pipeline_cat = Pipeline([
+            ("imputacion", SimpleImputer(
+                strategy="most_frequent"
+            )),
+            ("codificacion", OneHotEncoder(
+                handle_unknown="ignore",
+                sparse_output=False
+            ))
+        ])
+
+        transformadores.append(
+            ("categoricas", pipeline_cat, categoricas)
+        )
+
+    preprocesador = ColumnTransformer(
+        transformers=transformadores,
+        remainder="drop"
+    )
+
+    modelos = construir_modelos()
+
+    X_train, X_test, y_train, y_test = train_test_split(
+        X,
+        y,
+        test_size=0.20,
+        random_state=42
+    )
+
+    n_splits = min(5, len(X_train))
+
+    cv = KFold(
+        n_splits=n_splits,
+        shuffle=True,
+        random_state=42
+    )
+
+    resultados = []
+    modelos_entrenados = {}
+
+    for nombre, modelo in modelos.items():
+
+        pipeline = Pipeline([
+            ("preprocesamiento", preprocesador),
+            ("modelo", modelo)
+        ])
+
+        try:
+
+            puntuaciones = cross_validate(
+                pipeline,
+                X_train,
+                y_train,
+                cv=cv,
+                scoring={
+                    "rmse": "neg_root_mean_squared_error",
+                    "mae": "neg_mean_absolute_error",
+                    "r2": "r2"
+                },
+                n_jobs=1,
+                error_score="raise"
+            )
+
+            rmse_cv = -puntuaciones["test_rmse"].mean()
+            mae_cv = -puntuaciones["test_mae"].mean()
+            r2_cv = puntuaciones["test_r2"].mean()
+
+            pipeline.fit(X_train, y_train)
+
+            predicciones = pipeline.predict(X_test)
+
+            rmse_test = np.sqrt(
+                mean_squared_error(y_test, predicciones)
+            )
+
+            mae_test = mean_absolute_error(
+                y_test, predicciones
+            )
+
+            r2_test = r2_score(
+                y_test, predicciones
+            )
+
+            resultados.append({
+                "Modelo": nombre,
+                "RMSE CV": rmse_cv,
+                "MAE CV": mae_cv,
+                "R2 CV": r2_cv,
+                "RMSE prueba": rmse_test,
+                "MAE prueba": mae_test,
+                "R2 prueba": r2_test
+            })
+
+            modelos_entrenados[nombre] = pipeline
+
+        except Exception as error:
+
+            st.warning(
+                f"No fue posible entrenar {nombre}: {error}"
+            )
+
+    if not resultados:
+        raise ValueError(
+            "Ningún modelo pudo entrenarse. Revise las variables seleccionadas."
+        )
+
+    tabla = pd.DataFrame(resultados)
+
+    tabla = tabla.sort_values(
+        "RMSE CV",
+        ascending=True
+    ).reset_index(drop=True)
+
+    mejor_nombre = tabla.iloc[0]["Modelo"]
+
+    mejor_pipeline = modelos_entrenados[mejor_nombre]
+
+    return (
+        tabla,
+        mejor_nombre,
+        mejor_pipeline,
+        X_test,
+        y_test
+    )
+
+
+# ============================================================
+# 6. ENCABEZADO Y NAVEGACIÓN
+# ============================================================
+
+st.markdown(
+    '<div class="main-title">DataClean</div>',
+    unsafe_allow_html=True
 )
 
-variables_numericas = [
-    c for c in df.select_dtypes(include=np.number).columns
-    if c not in columnas_id
+st.markdown(
+    '<div class="subtitle">'
+    'Sistema de diagnóstico, limpieza, exploración y '
+    'modelamiento predictivo de datos'
+    '</div>',
+    unsafe_allow_html=True
+)
+
+st.divider()
+
+paginas = [
+    "Inicio",
+    "Datos",
+    "Diagnóstico y limpieza",
+    "Exploración",
+    "Modelos y predicción",
+    "Informe y exportación"
 ]
-variables_categoricas = [
-    c for c in df.columns
-    if c not in variables_numericas and c not in columnas_id
-]
+
+st.sidebar.title("DATACLEAN")
+
+for pagina in paginas:
+
+    if st.sidebar.button(
+        pagina,
+        key=f"nav_{pagina}"
+    ):
+
+        st.session_state.pagina = pagina
+
+
+st.sidebar.divider()
+
+st.sidebar.caption(
+    "Herramienta de análisis estadístico y preparación de datos."
+)
+
+
+# ============================================================
+# 7. PÁGINA INICIO
+# ============================================================
+
+if st.session_state.pagina == "Inicio":
+
+    st.markdown(
+        '<div class="section-title">Panel principal</div>',
+        unsafe_allow_html=True
+    )
+
+    st.write(
+        "Bienvenido a DataClean. Esta aplicación permite "
+        "preparar, analizar y modelar bases de datos."
+    )
+
+    col1, col2, col3 = st.columns(3)
+
+    with col1:
+        st.metric(
+            "Base cargada",
+            "Sí" if st.session_state.df_original is not None else "No"
+        )
+
+    with col2:
+        st.metric(
+            "Limpieza confirmada",
+            "Sí" if st.session_state.limpieza_confirmada else "No"
+        )
+
+    with col3:
+        st.metric(
+            "Análisis ejecutado",
+            "Sí" if st.session_state.analisis_ejecutado else "No"
+        )
+
+    st.divider()
+
+    st.subheader("Flujo de trabajo")
+
+    st.markdown("""
+    1. **Datos:** cargar la base de datos en formato Excel o CSV.
+    2. **Diagnóstico y limpieza:** identificar problemas y preparar los datos.
+    3. **Selección de fuente:** elegir entre la base original y la procesada.
+    4. **Exploración:** ejecutar el análisis estadístico descriptivo.
+    5. **Modelos y predicción:** comparar modelos de regresión.
+    6. **Informe y exportación:** descargar los resultados y el informe LaTeX.
+    """)
+
+
+# ============================================================
+# 8. PÁGINA DATOS
+# ============================================================
+
+elif st.session_state.pagina == "Datos":
+
+    st.markdown(
+        '<div class="section-title">Carga de datos</div>',
+        unsafe_allow_html=True
+    )
+
+    archivo = st.file_uploader(
+        "Seleccione un archivo Excel o CSV",
+        type=["csv", "xlsx", "xls"]
+    )
+
+    if archivo is not None:
+
+        if (
+            st.session_state.nombre_archivo != archivo.name
+        ):
+
+            try:
+
+                df = cargar_archivo(archivo)
+
+                if df.empty:
+                    raise ValueError(
+                        "El archivo no contiene registros."
+                    )
+
+                st.session_state.df_original = df
+                st.session_state.df_limpio = None
+                st.session_state.limpieza_confirmada = False
+                st.session_state.analisis_ejecutado = False
+                st.session_state.df_analisis = None
+                st.session_state.resultados_modelos = None
+                st.session_state.mejor_modelo = None
+                st.session_state.modelo_entrenado = None
+                st.session_state.informe_latex = None
+                st.session_state.nombre_archivo = archivo.name
+
+                st.success(
+                    "Archivo cargado correctamente."
+                )
+
+            except Exception as error:
+
+                st.error(f"Error al cargar el archivo: {error}")
+
+    if st.session_state.df_original is not None:
+
+        df = st.session_state.df_original
+
+        st.subheader("Vista preliminar")
+
+        st.dataframe(
+            df.head(10),
+            use_container_width=True
+        )
+
+        col1, col2, col3 = st.columns(3)
+
+        col1.metric("Registros", df.shape[0])
+        col2.metric("Variables", df.shape[1])
+        col3.metric(
+            "Celdas faltantes",
+            int(df.isna().sum().sum())
+        )
+
+        st.subheader("Tipos de variables")
+
+        tipos = pd.DataFrame({
+            "Variable": df.columns,
+            "Tipo de dato": df.dtypes.astype(str).values,
+            "Valores distintos": [
+                df[c].nunique() for c in df.columns
+            ]
+        })
+
+        st.dataframe(
+            tipos,
+            use_container_width=True
+        )
+
+
+# ============================================================
+# 9. DIAGNÓSTICO Y LIMPIEZA
+# ============================================================
+
+elif st.session_state.pagina == "Diagnóstico y limpieza":
+
+    st.markdown(
+        '<div class="section-title">Diagnóstico y limpieza</div>',
+        unsafe_allow_html=True
+    )
+
+    if st.session_state.df_original is None:
+
+        st.warning(
+            "Primero debe cargar una base de datos en la sección Datos."
+        )
+
+    else:
+
+        df = st.session_state.df_original
+
+        st.subheader("1. Diagnóstico de calidad")
+
+        col1, col2, col3 = st.columns(3)
+
+        col1.metric(
+            "Valores faltantes",
+            int(df.isna().sum().sum())
+        )
+
+        col2.metric(
+            "Registros duplicados",
+            int(df.duplicated().sum())
+        )
+
+        col3.metric(
+            "Variables",
+            df.shape[1]
+        )
+
+        st.subheader("2. Valores faltantes")
+
+        faltantes = pd.DataFrame({
+            "Variable": df.columns,
+            "Faltantes": df.isna().sum().values,
+            "Porcentaje (%)": (
+                df.isna().mean().values * 100
+            ).round(2)
+        })
+
+        st.dataframe(
+            faltantes,
+            use_container_width=True
+        )
+
+        st.subheader("3. Detección de valores atípicos")
+
+        atipicos = detectar_atipicos(df)
+
+        if not atipicos.empty:
+
+            st.dataframe(
+                atipicos,
+                use_container_width=True
+            )
+
+        else:
+
+            st.info(
+                "No hay variables numéricas suficientes para aplicar IQR."
+            )
+
+        st.subheader("4. Opciones de limpieza")
+
+        tratar_atipicos = st.checkbox(
+            "Aplicar tratamiento de atípicos mediante límites IQR",
+            value=True
+        )
+
+        st.info(
+            "La imputación utiliza la mediana para variables "
+            "numéricas y la moda para variables categóricas. "
+            "Los duplicados se eliminan. El tratamiento IQR "
+            "limita valores extremos; no elimina observaciones."
+        )
+
+        if st.button(
+            "Aplicar limpieza y confirmar base procesada",
+            type="primary"
+        ):
+
+            df_limpio = aplicar_limpieza(
+                df,
+                tratar_atipicos
+            )
+
+            st.session_state.df_limpio = df_limpio
+            st.session_state.limpieza_confirmada = True
+            st.session_state.analisis_ejecutado = False
+            st.session_state.df_analisis = None
+            st.session_state.resultados_modelos = None
+            st.session_state.mejor_modelo = None
+            st.session_state.modelo_entrenado = None
+
+            st.success(
+                "Limpieza aplicada y base procesada confirmada."
+            )
+
+        if st.session_state.limpieza_confirmada:
+
+            st.divider()
+
+            st.subheader("5. Comparación de resultados")
+
+            original = st.session_state.df_original
+            limpio = st.session_state.df_limpio
+
+            col1, col2 = st.columns(2)
+
+            with col1:
+
+                st.markdown("**Base original**")
+
+                st.write(
+                    f"Registros: {original.shape[0]}"
+                )
+
+                st.write(
+                    f"Faltantes: {original.isna().sum().sum()}"
+                )
+
+                st.write(
+                    f"Duplicados: {original.duplicated().sum()}"
+                )
+
+            with col2:
+
+                st.markdown("**Base procesada**")
+
+                st.write(
+                    f"Registros: {limpio.shape[0]}"
+                )
+
+                st.write(
+                    f"Faltantes: {limpio.isna().sum().sum()}"
+                )
+
+                st.write(
+                    f"Duplicados: {limpio.duplicated().sum()}"
+                )
+
+            st.dataframe(
+                limpio.head(10),
+                use_container_width=True
+            )
+
+            st.download_button(
+                "Descargar base procesada en Excel",
+                data=bytes_excel(limpio),
+                file_name="DataClean_base_procesada.xlsx",
+                mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+            )
+
+            st.download_button(
+                "Descargar base procesada en CSV",
+                data=bytes_csv(limpio),
+                file_name="DataClean_base_procesada.csv",
+                mime="text/csv"
+            )
+
+
+# ============================================================
+# 10. SELECCIÓN DE FUENTE Y EXPLORACIÓN
+# ============================================================
+
+elif st.session_state.pagina == "Exploración":
+
+    st.markdown(
+        '<div class="section-title">Exploración estadística</div>',
+        unsafe_allow_html=True
+    )
+
+    if st.session_state.df_original is None:
+
+        st.warning("Primero debe cargar una base de datos.")
+
+    elif not st.session_state.limpieza_confirmada:
+
+        st.warning(
+            "Antes de ejecutar los análisis debe realizar y "
+            "confirmar el proceso de limpieza en Diagnóstico y limpieza."
+        )
+
+    else:
+
+        st.subheader("1. Seleccionar base de datos")
+
+        fuente = st.radio(
+            "¿Con qué base desea trabajar?",
+            ["Original", "Procesada"],
+            horizontal=True,
+            key="selector_fuente"
+        )
+
+        if fuente != st.session_state.fuente:
+
+            st.session_state.fuente = fuente
+            st.session_state.analisis_ejecutado = False
+            st.session_state.df_analisis = None
+            st.session_state.resultados_modelos = None
+            st.session_state.mejor_modelo = None
+            st.session_state.modelo_entrenado = None
+
+        df = obtener_fuente()
+
+        st.info(
+            f"Fuente seleccionada: **Base {fuente}**"
+        )
+
+        st.subheader("2. Ejecutar análisis")
+
+        if st.button(
+            "Ejecutar análisis estadístico",
+            type="primary"
+        ):
+
+            st.session_state.df_analisis = df.copy()
+            st.session_state.analisis_ejecutado = True
+            st.session_state.resultados_modelos = None
+            st.session_state.mejor_modelo = None
+            st.session_state.modelo_entrenado = None
+
+            st.success(
+                f"Análisis ejecutado utilizando la base {fuente}."
+            )
+
+        if st.session_state.analisis_ejecutado:
+
+            df = st.session_state.df_analisis
+
+            st.divider()
+
+            st.subheader("3. Resumen estadístico")
+
+            st.dataframe(
+                df.describe(include="all").T,
+                use_container_width=True
+            )
+
+            st.subheader("4. Distribución de variables")
+
+            numericas = df.select_dtypes(
+                include=np.number
+            ).columns.tolist()
+
+            if numericas:
+
+                variable = st.selectbox(
+                    "Seleccione una variable numérica",
+                    numericas
+                )
+
+                fig, ax = plt.subplots(figsize=(9, 4))
+
+                sns.histplot(
+                    df[variable].dropna(),
+                    kde=True,
+                    ax=ax
+                )
+
+                ax.set_title(
+                    f"Distribución de {variable}"
+                )
+
+                st.pyplot(fig)
+                plt.close(fig)
+
+                fig, ax = plt.subplots(figsize=(9, 3))
+
+                sns.boxplot(
+                    x=df[variable],
+                    ax=ax
+                )
+
+                ax.set_title(
+                    f"Diagrama de caja de {variable}"
+                )
+
+                st.pyplot(fig)
+                plt.close(fig)
+
+            else:
+
+                st.info(
+                    "No se identificaron variables numéricas."
+                )
+
+            st.subheader("5. Matriz de correlaciones")
+
+            if len(numericas) >= 2:
+
+                correlaciones = df[numericas].corr()
+
+                fig, ax = plt.subplots(figsize=(10, 6))
+
+                sns.heatmap(
+                    correlaciones,
+                    annot=True,
+                    cmap="coolwarm",
+                    fmt=".2f",
+                    ax=ax
+                )
+
+                st.pyplot(fig)
+                plt.close(fig)
+
+                st.dataframe(
+                    correlaciones,
+                    use_container_width=True
+                )
+
+            else:
+
+                st.info(
+                    "Se requieren al menos dos variables numéricas."
+                )
+
+
+# ============================================================
+# 11. MODELOS Y PREDICCIÓN
+# ============================================================
+
+elif st.session_state.pagina == "Modelos y predicción":
+
+    st.markdown(
+        '<div class="section-title">Modelos y predicción</div>',
+        unsafe_allow_html=True
+    )
+
+    if not st.session_state.analisis_ejecutado:
+
+        st.warning(
+            "Primero debe confirmar la limpieza, seleccionar "
+            "la fuente y ejecutar el análisis en Exploración."
+        )
+
+    else:
+
+        df = st.session_state.df_analisis.copy()
+
+        st.write(
+            f"Base utilizada: **{st.session_state.fuente}**"
+        )
+
+        st.info(
+            "Este módulo está diseñado para predecir una variable "
+            "numérica, por ejemplo, el rendimiento académico."
+        )
+
+        numericas = df.select_dtypes(
+            include=np.number
+        ).columns.tolist()
+
+        if len(numericas) < 2:
+
+            st.warning(
+                "Se necesitan al menos dos variables numéricas."
+            )
+
+        else:
+
+            st.subheader("1. Configuración del modelo")
+
+            objetivo = st.selectbox(
+                "Seleccione la variable objetivo (Y)",
+                numericas
+            )
+
+            posibles_predictores = [
+                c for c in df.columns if c != objetivo
+            ]
+
+            predictores = st.multiselect(
+                "Seleccione las variables predictoras (X)",
+                posibles_predictores,
+                default=[
+                    c for c in posibles_predictores
+                    if c in numericas
+                ]
+            )
+
+            st.caption(
+                "Excluya identificadores, códigos y variables "
+                "que revelen directamente el resultado que desea predecir."
+            )
+
+            if st.button(
+                "Entrenar y comparar modelos",
+                type="primary"
+            ):
+
+                if not predictores:
+
+                    st.error(
+                        "Debe seleccionar al menos una variable predictora."
+                    )
+
+                else:
+
+                    try:
+
+                        with st.spinner(
+                            "Entrenando y comparando modelos..."
+                        ):
+
+                            (
+                                tabla,
+                                mejor_nombre,
+                                mejor_pipeline,
+                                X_test,
+                                y_test
+                            ) = entrenar_modelos(
+                                df,
+                                objetivo,
+                                predictores
+                            )
+
+                        st.session_state.resultados_modelos = tabla
+                        st.session_state.mejor_modelo = mejor_nombre
+                        st.session_state.modelo_entrenado = mejor_pipeline
+                        st.session_state.columnas_modelo = predictores
+                        st.session_state.objetivo_modelo = objetivo
+                        st.session_state.X_test = X_test
+                        st.session_state.y_test = y_test
+
+                        st.success(
+                            "Comparación de modelos completada."
+                        )
+
+                    except Exception as error:
+
+                        st.error(
+                            f"Error durante el entrenamiento: {error}"
+                        )
+
+            if st.session_state.resultados_modelos is not None:
+
+                st.divider()
+
+                st.subheader("2. Comparación de modelos")
+
+                resultados = st.session_state.resultados_modelos
+
+                st.dataframe(
+                    resultados.round(4),
+                    use_container_width=True
+                )
+
+                st.subheader("3. Mejor modelo")
+
+                st.success(
+                    f"Modelo seleccionado por RMSE de validación cruzada: "
+                    f"{st.session_state.mejor_modelo}"
+                )
+
+                st.write(
+                    "La selección se realiza utilizando el menor RMSE "
+                    "promedio de validación cruzada."
+                )
+
+                st.subheader("4. Importancia de variables")
+
+                try:
+
+                    modelo = st.session_state.modelo_entrenado
+
+                    X_test = st.session_state.X_test
+                    y_test = st.session_state.y_test
+
+                    importancia = permutation_importance(
+                        modelo,
+                        X_test,
+                        y_test,
+                        n_repeats=10,
+                        random_state=42,
+                        scoring="r2"
+                    )
+
+                    tabla_importancia = pd.DataFrame({
+                        "Variable": X_test.columns,
+                        "Importancia": importancia.importances_mean
+                    }).sort_values(
+                        "Importancia",
+                        ascending=False
+                    )
+
+                    st.dataframe(
+                        tabla_importancia.round(4),
+                        use_container_width=True
+                    )
+
+                    fig, ax = plt.subplots(figsize=(9, 4))
+
+                    sns.barplot(
+                        data=tabla_importancia,
+                        x="Importancia",
+                        y="Variable",
+                        ax=ax
+                    )
+
+                    ax.set_title(
+                        "Importancia predictiva de variables"
+                    )
+
+                    st.pyplot(fig)
+                    plt.close(fig)
+
+                except Exception as error:
+
+                    st.warning(
+                        f"No se pudo calcular la importancia: {error}"
+                    )
+
+                st.subheader("5. Predicción para un nuevo estudiante")
+
+                st.write(
+                    "Introduzca los valores de las variables "
+                    "predictoras para obtener una estimación."
+                )
+
+                datos_nuevos = {}
+
+                columnas = st.session_state.columnas_modelo
+
+                for columna in columnas:
+
+                    if pd.api.types.is_numeric_dtype(df[columna]):
+
+                        valor = float(
+                            df[columna].median()
+                        )
+
+                        datos_nuevos[columna] = st.number_input(
+                            columna,
+                            value=valor,
+                            key=f"pred_{columna}"
+                        )
+
+                    else:
+
+                        opciones = (
+                            df[columna]
+                            .dropna()
+                            .astype(str)
+                            .unique()
+                            .tolist()
+                        )
+
+                        if opciones:
+
+                            datos_nuevos[columna] = st.selectbox(
+                                columna,
+                                opciones,
+                                key=f"pred_{columna}"
+                            )
+
+                        else:
+
+                            datos_nuevos[columna] = st.text_input(
+                                columna,
+                                key=f"pred_{columna}"
+                            )
+
+                if st.button(
+                    "Predecir rendimiento académico",
+                    type="primary"
+                ):
+
+                    nuevo = pd.DataFrame([datos_nuevos])
+
+                    try:
+
+                        prediccion = (
+                            st.session_state.modelo_entrenado
+                            .predict(nuevo)[0]
+                        )
+
+                        st.metric(
+                            "Rendimiento académico estimado",
+                            f"{prediccion:.3f}"
+                        )
+
+                        st.caption(
+                            "La predicción es una estimación estadística, "
+                            "no una calificación garantizada. Su precisión "
+                            "depende de la calidad y representatividad "
+                            "de los datos utilizados."
+                        )
+
+                    except Exception as error:
+
+                        st.error(
+                            f"No se pudo generar la predicción: {error}"
+                        )
+
+
+# ============================================================
+# 12. INFORME Y EXPORTACIÓN
+# ============================================================
+
+elif st.session_state.pagina == "Informe y exportación":
+
+    st.markdown(
+        '<div class="section-title">Informe y exportación</div>',
+        unsafe_allow_html=True
+    )
+
+    if st.session_state.df_original is None:
+
+        st.warning(
+            "Primero debe cargar una base de datos."
+        )
+
+    else:
+
+        st.subheader("1. Selección de base para exportar")
+
+        opciones = ["Original"]
+
+        if st.session_state.limpieza_confirmada:
+            opciones.append("Procesada")
+
+        fuente_exportacion = st.radio(
+            "Seleccione la base de datos",
+            opciones,
+            horizontal=True
+        )
+
+        if fuente_exportacion == "Original":
+
+            df = st.session_state.df_original
+
+        else:
+
+            df = st.session_state.df_limpio
+
+        st.write(
+            f"Fuente seleccionada: **{fuente_exportacion}**"
+        )
+
+        st.subheader("2. Exportación de datos")
+
+        col1, col2 = st.columns(2)
+
+        with col1:
+
+            st.download_button(
+                "Descargar archivo Excel",
+                data=bytes_excel(df),
+                file_name=f"DataClean_{fuente_exportacion}.xlsx",
+                mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+            )
+
+        with col2:
+
+            st.download_button(
+                "Descargar archivo CSV",
+                data=bytes_csv(df),
+                file_name=f"DataClean_{fuente_exportacion}.csv",
+                mime="text/csv"
+            )
+
+        st.divider()
+
+        st.subheader("3. Generación del informe LaTeX")
+
+        resultados = st.session_state.resultados_modelos
+
+        if st.button(
+            "Generar código LaTeX del informe",
+            type="primary"
+        ):
+
+            st.session_state.informe_latex = generar_informe(
+                df,
+                fuente_exportacion,
+                resultados
+            )
+
+            st.success(
+                "Informe LaTeX generado correctamente."
+            )
+
+        if st.session_state.informe_latex is not None:
+
+            st.download_button(
+                "Descargar informe LaTeX (.tex)",
+                data=st.session_state.informe_latex.encode("utf-8"),
+                file_name="Informe_DataClean.tex",
+                mime="text/plain"
+            )
+
+            with st.expander(
+                "Visualizar código LaTeX"
+            ):
+
+                st.code(
+                    st.session_state.informe_latex,
+                    language="latex"
+                )
+
+            st.info(
+                "El archivo .tex puede abrirse y compilarse "
+                "en Overleaf o TeXstudio. Las tablas se generan "
+                "a partir de los datos seleccionados."
+            )
+
+        st.divider()
+
+        st.subheader("4. Resumen del proyecto")
+
+        st.write(
+            f"Registros: {df.shape[0]}"
+        )
+
+        st.write(
+            f"Variables: {df.shape[1]}"
+        )
+
+        st.write(
+            f"Fuente: {fuente_exportacion}"
+        )
+
+        if resultados is not None:
+
+            st.write(
+                f"Modelos entrenados: {len(resultados)}"
+            )
+
+            st.write(
+                f"Mejor modelo: {st.session_state.mejor_modelo}"
+            )
+
+
+# ============================================================
+# 13. PIE DE PÁGINA
+# ============================================================
+
+st.divider()
 
 st.caption(
-    "Las columnas identificadoras se conservan en la base, "
-    "pero no se imputan ni se evalúan como variables de análisis."
+    "DataClean | Herramienta de diagnóstico, limpieza, "
+    "exploración y modelamiento estadístico."
 )
-st.write("Variables cuantitativas:", variables_numericas or "Ninguna")
-st.write("Variables categóricas:", variables_categoricas or "Ninguna")
-
-# ------------------------------------------------------------
-# DIAGNÓSTICO
-# ------------------------------------------------------------
-st.subheader("3. Diagnóstico inicial")
-
-faltantes = df.isna().sum()
-total_faltantes = int(faltantes.sum())
-duplicados = int(df.duplicated().sum())
-
-tabla_faltantes = pd.DataFrame({
-    "Variable": df.columns,
-    "Tipo de dato": [str(df[c].dtype) for c in df.columns],
-    "Valores faltantes": [int(faltantes[c]) for c in df.columns],
-    "Porcentaje faltante": [
-        round(float(faltantes[c] / len(df) * 100), 2) for c in df.columns
-    ]
-})
-st.dataframe(tabla_faltantes, use_container_width=True)
-
-limites_iqr, tabla_atipicos = detectar_atipicos(df, variables_numericas)
-total_atipicos = (
-    int(tabla_atipicos["Cantidad de posibles atípicos"].sum())
-    if not tabla_atipicos.empty else 0
-)
-
-m1, m2, m3 = st.columns(3)
-m1.metric("Valores faltantes", f"{total_faltantes:,}")
-m2.metric("Posibles valores atípicos", f"{total_atipicos:,}")
-m3.metric("Registros duplicados", f"{duplicados:,}")
-
-st.markdown("**Detección de posibles valores atípicos mediante IQR**")
-if tabla_atipicos.empty:
-    st.info("No hay variables cuantitativas para evaluar valores atípicos.")
-else:
-    st.dataframe(
-        tabla_atipicos.round(3),
-        use_container_width=True,
-        hide_index=True
-    )
-
-# Gráficos del diagnóstico
-g1, g2 = st.columns(2)
-
-with g1:
-    st.markdown("**Valores faltantes por variable**")
-    fig, ax = plt.subplots(figsize=(7, 4))
-    faltantes.plot(kind="bar", ax=ax, color="steelblue")
-    ax.set_ylabel("Cantidad")
-    ax.set_xlabel("Variable")
-    ax.tick_params(axis="x", rotation=60)
-    fig.tight_layout()
-    st.pyplot(fig)
-    plt.close(fig)
-
-with g2:
-    st.markdown("**Posibles valores atípicos por variable**")
-    fig, ax = plt.subplots(figsize=(7, 4))
-    if not tabla_atipicos.empty:
-        sns.barplot(
-            data=tabla_atipicos,
-            x="Variable",
-            y="Cantidad de posibles atípicos",
-            color="indianred",
-            ax=ax
-        )
-        ax.tick_params(axis="x", rotation=60)
-    else:
-        ax.text(0.5, 0.5, "No hay variables cuantitativas",
-                ha="center", va="center")
-        ax.set_xticks([])
-    fig.tight_layout()
-    st.pyplot(fig)
-    plt.close(fig)
-
-# ------------------------------------------------------------
-# OPCIONES DE LIMPIEZA
-# ------------------------------------------------------------
-st.subheader("4. Tratamiento de datos")
-
-if total_faltantes == 0 and total_atipicos == 0:
-    st.success(
-        "No se detectaron valores faltantes ni posibles valores atípicos "
-        "con los criterios aplicados. La base puede conservarse sin cambios."
-    )
-else:
-    st.warning(
-        "Se detectaron posibles problemas de calidad. Revise las opciones "
-        "de tratamiento y considere si son adecuadas para su investigación."
-    )
-
-metodo_atipicos = st.radio(
-    "Tratamiento de posibles valores atípicos:",
-    options=[
-        "Winsorización mediante límites IQR",
-        "Conservar los valores originales"
-    ],
-    horizontal=True
-)
-
-if st.button("Ejecutar diagnóstico y limpieza", type="primary"):
-    df_limpio = df.copy()
-    registro = []
-
-    # Imputación de variables cuantitativas con mediana.
-    for variable in variables_numericas:
-        cantidad = int(df_limpio[variable].isna().sum())
-        if cantidad > 0:
-            mediana = df_limpio[variable].median()
-            if pd.notna(mediana):
-                df_limpio[variable] = df_limpio[variable].fillna(mediana)
-                registro.append({
-                    "Variable": variable,
-                    "Procedimiento": "Imputación con mediana",
-                    "Cantidad de celdas": cantidad
-                })
-
-    # Imputación de variables categóricas con moda.
-    for variable in variables_categoricas:
-        cantidad = int(df_limpio[variable].isna().sum())
-        if cantidad > 0:
-            moda = df_limpio[variable].mode(dropna=True)
-            if not moda.empty:
-                df_limpio[variable] = df_limpio[variable].fillna(moda.iloc[0])
-                registro.append({
-                    "Variable": variable,
-                    "Procedimiento": "Imputación con moda",
-                    "Cantidad de celdas": cantidad
-                })
-
-    # Winsorización con límites calculados sobre la base original.
-    if metodo_atipicos == "Winsorización mediante límites IQR":
-        for variable in variables_numericas:
-            inferior, superior = limites_iqr[variable]
-            if pd.notna(inferior) and pd.notna(superior):
-                mascara = (
-                    (df_limpio[variable] < inferior) |
-                    (df_limpio[variable] > superior)
-                )
-                cantidad = int(mascara.sum())
-                if cantidad > 0:
-                    df_limpio[variable] = df_limpio[variable].clip(
-                        lower=inferior,
-                        upper=superior
-                    )
-                    registro.append({
-                        "Variable": variable,
-                        "Procedimiento": "Winsorización mediante IQR",
-                        "Cantidad de celdas": cantidad
-                    })
-
-    st.session_state["df_limpio"] = df_limpio
-    st.session_state["registro_limpieza"] = pd.DataFrame(registro)
-
-# ------------------------------------------------------------
-# RESULTADOS Y COMPARACIÓN
-# ------------------------------------------------------------
-if "df_limpio" in st.session_state:
-    df_limpio = st.session_state["df_limpio"]
-    registro = st.session_state.get("registro_limpieza", pd.DataFrame())
-
-    st.subheader("5. Resultados de la limpieza")
-    st.success("Proceso de procesamiento finalizado.")
-
-    if registro.empty:
-        st.write("No fue necesario modificar celdas de la base de datos.")
-    else:
-        st.markdown("**Registro de procedimientos aplicados**")
-        st.dataframe(registro, use_container_width=True, hide_index=True)
-
-    v1, v2, v3 = st.columns(3)
-    v1.metric("Observaciones finales", f"{df_limpio.shape[0]:,}")
-    v2.metric("Faltantes finales", f"{int(df_limpio.isna().sum().sum()):,}")
-    v3.metric("Duplicados finales", f"{int(df_limpio.duplicated().sum()):,}")
-
-    st.markdown("**Comparación de valores faltantes**")
-    comparacion_faltantes = pd.DataFrame({
-        "Variable": df.columns,
-        "Antes": df.isna().sum().values,
-        "Después": df_limpio.isna().sum().values
-    })
-    st.dataframe(comparacion_faltantes, use_container_width=True, hide_index=True)
-
-    if variables_numericas:
-        filas = []
-        for variable in variables_numericas:
-            for momento, base in [("Antes", df), ("Después", df_limpio)]:
-                filas.append({
-                    "Variable": variable,
-                    "Momento": momento,
-                    "Media": base[variable].mean(),
-                    "Mediana": base[variable].median(),
-                    "Desviación estándar": base[variable].std()
-                })
-
-        st.markdown("**Estadísticos descriptivos antes y después**")
-        st.dataframe(
-            pd.DataFrame(filas).round(3),
-            use_container_width=True,
-            hide_index=True
-        )
-
-        variable_grafico = st.selectbox(
-            "Seleccione una variable cuantitativa para comparar:",
-            variables_numericas
-        )
-
-        fig, axes = plt.subplots(1, 2, figsize=(10, 4))
-        sns.boxplot(y=df[variable_grafico], ax=axes[0], color="salmon")
-        axes[0].set_title("Antes del tratamiento")
-        sns.boxplot(y=df_limpio[variable_grafico], ax=axes[1],
-                    color="lightgreen")
-        axes[1].set_title("Después del tratamiento")
-        fig.suptitle(variable_grafico)
-        fig.tight_layout()
-        st.pyplot(fig)
-        plt.close(fig)
-
-    st.markdown("**Vista previa de la base procesada**")
-    st.dataframe(df_limpio.head(20), use_container_width=True)
-
-    # --------------------------------------------------------
-    # DESCARGAS
-    # --------------------------------------------------------
-    st.subheader("6. Descargar base procesada")
-    d1, d2 = st.columns(2)
-
-    with d1:
-        st.download_button(
-            "Descargar Excel",
-            data=construir_excel(df_limpio),
-            file_name="base_datos_limpia.xlsx",
-            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
-        )
-
-    with d2:
-        csv_bytes = df_limpio.to_csv(index=False).encode("utf-8-sig")
-        st.download_button(
-            "Descargar CSV",
-            data=csv_bytes,
-            file_name="base_datos_limpia.csv",
-            mime="text/csv"
-        )
-
-    st.caption(
-        "Los registros duplicados se informan, pero no se eliminan "
-        "automáticamente. Los posibles valores atípicos no necesariamente "
-        "son errores; valide cada decisión según el contexto de los datos."
-    )
