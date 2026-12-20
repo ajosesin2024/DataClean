@@ -1,6 +1,10 @@
 # DataClean
 
 Plataforma académica de análisis estadístico desarrollada con Python y Streamlit.
+Creadores:
+- José Luis Estrada Pantía
+- Frida Esmeralda Fuentes Bernedo
+- Wildor Merardo Díaz bazán
 
 ## Funcionalidades
 - Importación de archivos CSV y Excel.
@@ -20,4 +24,4 @@ streamlit run app.py
 Abrir `notebooks/DataClean_Colab.ipynb` en Google Colab y ejecutar las celdas en orden.
 
 ## Nota metodológica
-Las pruebas disponibles son herramientas iniciales. La selección de una prueba debe justificarse según la pregunta de investigación, escala de medición, diseño, independencia de observaciones y supuestos estadísticos. Un resultado de normalidad no determina por sí solo toda la estrategia inferencial.
+Las pruebas disponibles son herramientas estadísticas aplicadas al proyecto integrador sobre "Análisis de los factores asociados al rendimiento académico de estudiantes universitarios mediante Python".
