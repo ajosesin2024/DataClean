@@ -1,28 +1,35 @@
-# Análisis de los factores asociados al rendimiento académico de estudiantes universitarios mediante Python
+# Análisis Estadístico Aplicado
+
+## Análisis de los factores asociados al rendimiento académico de estudiantes universitarios mediante Python
 
 Plataforma académica de análisis estadístico desarrollada con Python y Streamlit.
 
-Creadores:
+### Desarrollado por
 - José Luis Estrada Pantía
 - Frida Esmeralda Fuentes Bernedo
-- Wildor Merardo Díaz bazán
+- Wildor Merardo Díaz Bazán
 
-## Funcionalidades
-- Importación de archivos CSV y Excel.
-- Perfilado y limpieza básica de datos.
-- Análisis exploratorio: estadísticos, frecuencias y gráficos.
-- Pruebas de hipótesis: Shapiro-Wilk, t de Student independiente y Pearson.
-- Regresión lineal mediante mínimos cuadrados ordinarios (OLS).
-- Exportación de datos y resumen a Excel.
+## Descripción
+
+Este proyecto permite cargar bases de datos en formato CSV o Excel, revisar su estructura y calidad, identificar valores faltantes y posibles valores atípicos, aplicar procedimientos de tratamiento y descargar la base procesada.
+
+## Tecnologías
+
+- Python
+- Streamlit
+- pandas y NumPy
+- Matplotlib y Seaborn
+- SciPy y statsmodels (para el notebook de análisis estadístico)
 
 ## Ejecución local
+
 ```bash
 pip install -r requirements.txt
 streamlit run app.py
 ```
 
-## Google Colab
-Abrir `notebooks/DataClean_Colab.ipynb` en Google Colab y ejecutar las celdas en orden.
+## Notebook de Google Colab
 
-## Nota metodológica
-Las pruebas disponibles son herramientas estadísticas aplicadas al proyecto integrador sobre "Análisis de los factores asociados al rendimiento académico de estudiantes universitarios mediante Python".
+Abrir `DataClean_Colab.ipynb` en Google Colab para ejecutar el flujo reproducible de análisis estadístico.
+
+
