@@ -1,4 +1,4 @@
-# DataClean
+# Análisis de los factores asociados al rendimiento académico de estudiantes universitarios mediante Python
 
 Plataforma académica de análisis estadístico desarrollada con Python y Streamlit.
 Creadores:
